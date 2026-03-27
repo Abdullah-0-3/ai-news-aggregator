@@ -1,46 +1,22 @@
 from __future__ import annotations
 
-import os
-import sys
-from pathlib import Path
 from typing import Dict, List
+from app.config import ARTICLE_CHAR_LIMIT
+from app.scrapers.antropic import get_latest_anthropic_news
+from app.services.base_article_service import BaseArticleService
 
-# Anchor execution to repo root so imports are resolved from root -> app/*.
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
-# Keep current working directory at project root for relative paths.
-os.chdir(PROJECT_ROOT)
+class AnthropicArticleService(BaseArticleService):
+    def __init__(self, char_limit: int = ARTICLE_CHAR_LIMIT) -> None:
+        super().__init__(source_name="anthropic", char_limit=char_limit)
+
+    def get_latest_metadata(self, hours: int) -> List[Dict[str, str]]:
+        return get_latest_anthropic_news(hours=hours)
 
 
 def get_latest_anthropic_articles(hours: int = 24) -> List[Dict[str, str]]:
-    """Return latest Anthropic items as title, article, and url."""
-    from app.config import ARTICLE_CHAR_LIMIT
-    from app.scrapers.antropic import get_latest_anthropic_news
-    from app.services.content_extractor import url_to_markdown
-
-    news_items = get_latest_anthropic_news(hours=hours)
-    result: List[Dict[str, str]] = []
-
-    for item in news_items:
-        article = ""
-        try:
-            article = url_to_markdown(item["url"], char_limit=ARTICLE_CHAR_LIMIT)
-        except Exception:
-            # Keep processing remaining items even if one URL fails.
-            article = ""
-
-        result.append(
-            {
-                "title": item["title"],
-                "article": article,
-                "url": item["url"],
-                "published_at": item.get("published_at"),
-            }
-        )
-
-    return result
+    service = AnthropicArticleService()
+    return service.get_latest_articles(hours=hours)
 
 
 if __name__ == "__main__":

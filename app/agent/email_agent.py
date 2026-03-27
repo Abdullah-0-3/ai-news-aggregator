@@ -12,13 +12,13 @@ class EmailAgent:
         self.html_template = self._read_template(
             self.html_template_path,
             default=(
-                "<html><body><h2>AI News Digest - {date}</h2><ul>{items_html}</ul></body></html>"
+                "<html><body><h2>AI News - {date}</h2><ul>{items_html}</ul></body></html>"
             ),
         )
         self.text_template = self._read_template(
             self.text_template_path,
             default=(
-                "AI News Digest - {date}\n\n{items_text}"
+                "AI News - {date}\n\n{items_text}"
             ),
         )
 
@@ -63,7 +63,7 @@ class EmailAgent:
 
     def build_email(self, digests: List[Dict[str, str]]) -> Dict[str, str]:
         today = datetime.now().strftime("%Y-%m-%d")
-        subject = f"AI News Digest - {today}"
+        subject = f"AI News - {today}"
 
         items_html = self._build_items_html(digests)
         items_text = self._build_items_text(digests)
