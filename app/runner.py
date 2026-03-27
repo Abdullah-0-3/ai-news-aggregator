@@ -4,13 +4,24 @@ import argparse
 from typing import Dict, List
 
 from app.config import DEFAULT_LOOKBACK_HOURS
+from app.database.connection import init_database
+from app.database.repository import Repository
 from app.services.antropic_service import get_latest_anthropic_articles
 from app.services.openai_service import get_latest_openai_articles
 
 
 def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, List[Dict[str, str]]]:
+    init_database()
+
     anthropic_articles = get_latest_anthropic_articles(hours=hours)
     openai_articles = get_latest_openai_articles(hours=hours)
+
+    repository = Repository()
+    try:
+        repository.bulk_create_anthropic_articles(anthropic_articles)
+        repository.bulk_create_openai_articles(openai_articles)
+    finally:
+        repository.close()
 
     return {
         "anthropic": anthropic_articles,

@@ -24,11 +24,19 @@ def get_latest_openai_articles(hours: int = 24) -> List[Dict[str, str]]:
     result: List[Dict[str, str]] = []
 
     for item in news_items:
+        article = ""
+        try:
+            article = url_to_markdown(item["url"], char_limit=ARTICLE_CHAR_LIMIT)
+        except Exception:
+            # Keep processing remaining items even if one URL fails.
+            article = ""
+
         result.append(
             {
                 "title": item["title"],
-                "article": url_to_markdown(item["url"], char_limit=ARTICLE_CHAR_LIMIT),
+                "article": article,
                 "url": item["url"],
+                "published_at": item.get("published_at"),
             }
         )
 
