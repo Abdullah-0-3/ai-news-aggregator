@@ -30,20 +30,26 @@ class EmailAgent:
     def _build_items_html(self, digests: List[Dict[str, str]]) -> str:
         rows = []
         for item in digests:
+            source = str(item.get("source", "")).lower()
+            summary = (item.get("summary") or "").strip()
+            if not summary or summary.lower() == "[transcript not available]":
+                summary = f"Quick take: {item.get('title', '')}"
+            cta = "Watch YouTube Video" if source == "youtube" else "Read more"
             rows.append(
                 """
 <li style=\"margin-bottom:16px;\">
   <h3 style=\"margin:0 0 6px 0; font-size:16px;\">{title}</h3>
   <p style=\"margin:0 0 8px 0; color:#3b3b3b;\">{summary}</p>
   <p style=\"margin:0; font-size:13px; color:#6b6b6b;\">Source: {source} | Score: {score}</p>
-  <a href=\"{url}\" style=\"display:inline-block; margin-top:8px; color:#0b57d0;\">Read more</a>
+  <a href=\"{url}\" style=\"display:inline-block; margin-top:8px; color:#0b57d0;\">{cta}</a>
 </li>
 """.format(
                     title=item.get("title", ""),
-                    summary=item.get("summary", ""),
-                    source=item.get("source", ""),
+                    summary=summary,
+                    source=source.upper(),
                     score=item.get("relevance_score", ""),
                     url=item.get("url", ""),
+                    cta=cta,
                 )
             )
         return "\n".join(rows)
@@ -51,12 +57,17 @@ class EmailAgent:
     def _build_items_text(self, digests: List[Dict[str, str]]) -> str:
         rows = []
         for idx, item in enumerate(digests, start=1):
+            source = str(item.get("source", "")).lower()
+            summary = (item.get("summary") or "").strip()
+            if not summary or summary.lower() == "[transcript not available]":
+                summary = f"Quick take: {item.get('title', '')}"
+            link_label = "YouTube Video" if source == "youtube" else "Article"
             rows.append(
                 (
                     f"{idx}. {item.get('title', '')}\n"
-                    f"   Source: {item.get('source', '')} | Score: {item.get('relevance_score', '')}\n"
-                    f"   Summary: {item.get('summary', '')}\n"
-                    f"   URL: {item.get('url', '')}\n"
+                    f"   Source: {source.upper()} | Score: {item.get('relevance_score', '')}\n"
+                    f"   Summary: {summary}\n"
+                    f"   {link_label}: {item.get('url', '')}\n"
                 )
             )
         return "\n".join(rows)

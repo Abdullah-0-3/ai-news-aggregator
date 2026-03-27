@@ -27,8 +27,9 @@ from app.config import (
 from app.database.connection import init_database
 from app.database.repository import Repository
 from app.services.antropic_service import get_latest_anthropic_articles
-from app.services.email_service import EmailService
 from app.services.openai_service import get_latest_openai_articles
+from app.services.youtube_service import get_latest_youtube_videos
+from app.services.email_service import EmailService
 
 
 def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, Any]:
@@ -36,6 +37,24 @@ def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, Any]:
 
     anthropic_articles = get_latest_anthropic_articles(hours=hours)
     openai_articles = get_latest_openai_articles(hours=hours)
+    
+    # Fetch YouTube videos
+    youtube_channel_map = {
+        "danmartell": "UCA-mWX9CvCTVFWRMb9bKc9w",
+        "vaibhavsisinty": "UClXAalunTPaX1YV185DWUeg",
+    }
+    youtube_videos = get_latest_youtube_videos(youtube_channel_map, hours=hours)
+    # Convert ArticleContent to dict
+    youtube_articles = [
+        {
+            "source": v.source,
+            "title": v.title,
+            "url": v.url,
+            "article": v.article,
+            "published_at": v.published_at,
+        }
+        for v in youtube_videos
+    ]
 
     repository = Repository()
     top_ranked: List[Dict[str, str]] = []
@@ -43,9 +62,14 @@ def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, Any]:
     email_sent = False
     email_subject = ""
     email_status = "not_attempted"
+    
     try:
         repository.bulk_create_anthropic_articles(anthropic_articles)
         repository.bulk_create_openai_articles(openai_articles)
+        repository.bulk_create_youtube_videos([
+            {"video_id": v.get("url", "").split("v=")[-1], **v}
+            for v in youtube_articles
+        ])
 
         ranking_agent = RankingAgent(
             preference_prompt_path=USER_PREFERENCES_PROMPT_PATH,
@@ -56,12 +80,18 @@ def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, Any]:
             max_article_chars=RANKING_MAX_ARTICLE_CHARS,
         )
 
+        # Get all unprocessed articles (blogs + YouTube)
         unprocessed_articles = repository.get_unprocessed_articles(hours=hours)
-        top_ranked = ranking_agent.rank_top(unprocessed_articles, hours=hours)
+        unprocessed_youtube = repository.get_unprocessed_youtube_videos(hours=hours)
+        all_unprocessed = unprocessed_articles + unprocessed_youtube
+        
+        top_ranked = ranking_agent.rank_top(all_unprocessed, hours=hours)
         created_digests = repository.bulk_create_digests(top_ranked)
 
         if ENABLE_EMAIL_DELIVERY:
-            email_candidates = top_ranked
+            email_candidates = repository.get_top_digests_by_score(limit=DIGEST_TOP_K)
+            if not email_candidates:
+                email_candidates = top_ranked
             if not email_candidates:
                 email_candidates = repository.get_recent_digests(limit=DIGEST_TOP_K)
 
@@ -103,6 +133,7 @@ def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, Any]:
     return {
         "anthropic": anthropic_articles,
         "openai": openai_articles,
+        "youtube": youtube_articles,
         "digests": top_ranked,
         "created_digests": created_digests,
         "email_sent": email_sent,
@@ -128,7 +159,8 @@ def main() -> None:
 
     anthropic_count = len(payload["anthropic"])
     openai_count = len(payload["openai"])
-    total = anthropic_count + openai_count
+    youtube_count = len(payload.get("youtube", []))
+    total = anthropic_count + openai_count + youtube_count
     digest_count = len(payload.get("digests", []))
     created_digests = int(payload.get("created_digests", 0))
     email_sent = bool(payload.get("email_sent", False))
@@ -138,13 +170,23 @@ def main() -> None:
     print(f"Lookback hours: {args.hours}")
     print(f"Anthropic articles: {anthropic_count}")
     print(f"OpenAI articles: {openai_count}")
-    print(f"Total articles: {total}")
+    print(f"YouTube videos: {youtube_count}")
+    print(f"Total items: {total}")
     print(f"Ranked digests (top {DIGEST_TOP_K}): {digest_count}")
     print(f"New digests inserted: {created_digests}")
     print(f"Email sent: {email_sent}")
     print(f"Email status: {email_status}")
     if email_subject:
         print(f"Email subject: {email_subject}")
+    
+    # Show digest details with sources
+    if payload.get("digests"):
+        print()
+        print("Digest Details:")
+        for i, digest in enumerate(payload["digests"][:DIGEST_TOP_K], 1):
+            source = digest.get("source", "unknown").upper()
+            score = digest.get("relevance_score", 0)
+            print(f"  [{i}] {source:10s} | Score: {score:5.2f} | {digest.get('title', '')[:50]}...")
 
 
 if __name__ == "__main__":

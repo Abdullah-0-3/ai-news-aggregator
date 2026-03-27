@@ -43,3 +43,18 @@ class Digest(Base):
     relevance_score = Column(Float, nullable=False)
     published_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class YouTubeVideo(Base):
+    __tablename__ = "youtube_videos"
+    __table_args__ = (UniqueConstraint("video_id", name="uq_youtube_video_id"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    video_id = Column(String, nullable=False, unique=True)
+    title = Column(String, nullable=False)
+    url = Column(String, nullable=False)
+    channel_id = Column(String, nullable=False)
+    channel_name = Column(String, nullable=False)
+    transcript = Column(Text, nullable=True)
+    published_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

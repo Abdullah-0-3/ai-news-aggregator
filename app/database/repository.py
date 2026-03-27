@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List
 
 from app.database.connection import get_session
-from app.database.models import AnthropicArticle, Digest, OpenAIArticle
+from app.database.models import AnthropicArticle, Digest, OpenAIArticle, YouTubeVideo
 
 
 def _parse_iso_datetime(value: str | None) -> datetime | None:
@@ -195,6 +195,90 @@ class Repository:
             }
             for row in rows
         ]
+
+    def get_top_digests_by_score(self, limit: int = 10) -> List[Dict[str, str]]:
+        rows = (
+            self.session.query(Digest)
+            .order_by(Digest.relevance_score.desc(), Digest.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "source": row.source,
+                "title": row.title,
+                "url": row.url,
+                "summary": row.summary,
+                "relevance_score": row.relevance_score,
+                "published_at": row.published_at.isoformat() if row.published_at else None,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row in rows
+        ]
+
+    def bulk_create_youtube_videos(self, items: List[Dict[str, str]]) -> int:
+        """Create YouTube videos with deduplication by video_id."""
+        created = 0
+        seen_video_ids = set()
+
+        for item in items:
+            video_id = (item.get("video_id") or "").strip()
+            if not video_id or video_id in seen_video_ids:
+                continue
+
+            seen_video_ids.add(video_id)
+            existing = self.session.query(YouTubeVideo).filter_by(video_id=video_id).first()
+            if existing:
+                # Update transcript if provided
+                if item.get("transcript"):
+                    existing.transcript = item.get("transcript", "")
+                continue
+
+            video = YouTubeVideo(
+                video_id=video_id,
+                title=item.get("title", ""),
+                url=item.get("url", ""),
+                channel_id=item.get("channel_id", ""),
+                channel_name=item.get("channel_name", ""),
+                transcript=item.get("transcript", ""),
+                published_at=_parse_iso_datetime(item.get("published_at")),
+            )
+            self.session.add(video)
+            created += 1
+
+        self.session.commit()
+        return created
+
+    def get_unprocessed_youtube_videos(self, hours: int = 24) -> List[Dict[str, str]]:
+        """Get YouTube videos not yet in Digest table."""
+        cutoff = datetime.utcnow() - timedelta(hours=hours)
+
+        processed_urls = {
+            row.url for row in self.session.query(Digest.url).filter(Digest.source == "youtube").all()
+        }
+
+        videos: List[Dict[str, str]] = []
+        rows = self.session.query(YouTubeVideo).all()
+
+        for row in rows:
+            if row.url in processed_urls:
+                continue
+
+            published_at = row.published_at or row.created_at
+            if published_at and published_at < cutoff:
+                continue
+
+            videos.append(
+                {
+                    "source": "youtube",
+                    "title": row.title,
+                    "url": row.url,
+                    "article": row.transcript or f"Video summary: {row.title}",
+                    "published_at": row.published_at.isoformat() if row.published_at else None,
+                }
+            )
+
+        return videos
 
     def close(self) -> None:
         self.session.close()
