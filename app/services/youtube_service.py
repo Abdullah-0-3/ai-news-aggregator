@@ -4,9 +4,10 @@ from typing import List
 
 from app.schemas import ArticleMetadata, ArticleContent
 from app.scrapers.youtube import YouTubeScraper
+from app.services.base_source_service import BaseSourceService
 
 
-class YouTubeService:
+class YouTubeService(BaseSourceService):
     """Service to fetch YouTube videos and their transcripts."""
 
     def __init__(self, channel_map: dict[str, str]):
@@ -14,6 +15,7 @@ class YouTubeService:
         Args:
             channel_map: dict mapping channel names to channel IDs
         """
+        super().__init__(source_name="youtube")
         self.channel_map = channel_map
         self.scraper = YouTubeScraper(channel_map)
 
@@ -43,7 +45,7 @@ class YouTubeService:
         """Get latest YouTube video metadata."""
         return self.scraper.get_latest_articles(hours=hours)
 
-    def get_latest_videos(self, hours: int = 24) -> List[ArticleContent]:
+    def get_latest_articles(self, hours: int = 24) -> List[ArticleContent]:
         """Get latest YouTube videos with transcripts."""
         metadata_items = self.get_latest_metadata(hours=hours)
         videos: List[ArticleContent] = []
@@ -58,15 +60,18 @@ class YouTubeService:
                     title=item.title,
                     url=item.url,
                     article=content,
-                    published_at=item.published_at.isoformat() if item.published_at else None,
+                    published_at=item.published_at,
                 )
             )
 
         return videos
 
+    def get_latest_videos(self, hours: int = 24) -> List[ArticleContent]:
+        return self.get_latest_articles(hours=hours)
+
 
 def get_latest_youtube_videos(channel_map: dict, hours: int = 24) -> List[ArticleContent]:
     """Backward-compatible function to get latest YouTube videos with transcripts."""
     service = YouTubeService(channel_map)
-    return service.get_latest_videos(hours=hours)
+    return service.get_latest_articles(hours=hours)
 

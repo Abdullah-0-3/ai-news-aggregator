@@ -23,55 +23,20 @@ from app.config import (
     SMTP_USERNAME,
     SMTP_USE_SSL,
     USER_PREFERENCES_PROMPT_PATH,
+    YOUTUBE_CHANNEL_MAP,
 )
 from app.database.connection import init_database
 from app.database.repository import Repository
+from app.schemas import PipelineResult, RankedDigestItem
 from app.services.antropic_service import get_latest_anthropic_articles
 from app.services.openai_service import get_latest_openai_articles
 from app.services.youtube_service import get_latest_youtube_videos
 from app.services.email_service import EmailService
 
 
-def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, Any]:
-    init_database()
-
-    anthropic_articles = get_latest_anthropic_articles(hours=hours)
-    openai_articles = get_latest_openai_articles(hours=hours)
-    
-    # Fetch YouTube videos
-    youtube_channel_map = {
-        "danmartell": "UCA-mWX9CvCTVFWRMb9bKc9w",
-        "vaibhavsisinty": "UClXAalunTPaX1YV185DWUeg",
-    }
-    youtube_videos = get_latest_youtube_videos(youtube_channel_map, hours=hours)
-    # Convert ArticleContent to dict
-    youtube_articles = [
-        {
-            "source": v.source,
-            "title": v.title,
-            "url": v.url,
-            "article": v.article,
-            "published_at": v.published_at,
-        }
-        for v in youtube_videos
-    ]
-
-    repository = Repository()
-    top_ranked: List[Dict[str, str]] = []
-    created_digests = 0
-    email_sent = False
-    email_subject = ""
-    email_status = "not_attempted"
-    
-    try:
-        repository.bulk_create_anthropic_articles(anthropic_articles)
-        repository.bulk_create_openai_articles(openai_articles)
-        repository.bulk_create_youtube_videos([
-            {"video_id": v.get("url", "").split("v=")[-1], **v}
-            for v in youtube_articles
-        ])
-
-        ranking_agent = RankingAgent(
+class PipelineRunner:
+    def __init__(self) -> None:
+        self.ranking_agent = RankingAgent(
             preference_prompt_path=USER_PREFERENCES_PROMPT_PATH,
             ranking_prompt_template_path=RANKING_PROMPT_TEMPLATE_PATH,
             gemini_api_key=GEMINI_API_KEY,
@@ -80,66 +45,104 @@ def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, Any]:
             max_article_chars=RANKING_MAX_ARTICLE_CHARS,
         )
 
-        # Get all unprocessed articles (blogs + YouTube)
-        unprocessed_articles = repository.get_unprocessed_articles(hours=hours)
-        unprocessed_youtube = repository.get_unprocessed_youtube_videos(hours=hours)
-        all_unprocessed = unprocessed_articles + unprocessed_youtube
-        
-        top_ranked = ranking_agent.rank_top(all_unprocessed, hours=hours)
-        created_digests = repository.bulk_create_digests(top_ranked)
+    @staticmethod
+    def _to_youtube_payload(items: list) -> list[dict]:
+        payload: list[dict] = []
+        for item in items:
+            row = item.model_dump(mode="json")
+            url = str(row.get("url", ""))
+            row["video_id"] = url.split("v=")[-1] if "v=" in url else ""
+            payload.append(row)
+        return payload
 
-        if ENABLE_EMAIL_DELIVERY:
-            email_candidates = repository.get_top_digests_by_score(limit=DIGEST_TOP_K)
-            if not email_candidates:
-                email_candidates = top_ranked
-            if not email_candidates:
-                email_candidates = repository.get_recent_digests(limit=DIGEST_TOP_K)
+    def _send_email(self, repository: Repository, top_ranked: List[Dict[str, Any]]) -> tuple[bool, str, str]:
+        if not ENABLE_EMAIL_DELIVERY:
+            return False, "", "skipped: ENABLE_EMAIL_DELIVERY=false"
 
-            if email_candidates:
-                email_agent = EmailAgent(
-                    html_template_path=EMAIL_HTML_TEMPLATE_PATH,
-                    text_template_path=EMAIL_TEXT_TEMPLATE_PATH,
-                )
-                email_payload = email_agent.build_email(email_candidates)
+        email_candidates = repository.get_top_digests_by_score(limit=DIGEST_TOP_K)
+        if not email_candidates:
+            email_candidates = top_ranked
+        if not email_candidates:
+            email_candidates = repository.get_recent_digests(limit=DIGEST_TOP_K)
 
-                email_service = EmailService(
-                    smtp_host=SMTP_HOST,
-                    smtp_port=SMTP_PORT,
-                    smtp_username=SMTP_USERNAME,
-                    smtp_password=SMTP_PASSWORD,
-                    email_from=EMAIL_FROM,
-                    email_to=EMAIL_TO,
-                    use_ssl=SMTP_USE_SSL,
-                )
+        if not email_candidates:
+            return False, "", "skipped: no digests to send"
 
-                try:
-                    email_service.send(
-                        subject=email_payload["subject"],
-                        html_body=email_payload["html"],
-                        text_body=email_payload["text"],
-                    )
-                    email_sent = True
-                    email_subject = email_payload["subject"]
-                    email_status = "sent"
-                except Exception as exc:
-                    email_status = f"failed: {exc}"
-            else:
-                email_status = "skipped: no digests to send"
-        else:
-            email_status = "skipped: ENABLE_EMAIL_DELIVERY=false"
-    finally:
-        repository.close()
+        email_agent = EmailAgent(
+            html_template_path=EMAIL_HTML_TEMPLATE_PATH,
+            text_template_path=EMAIL_TEXT_TEMPLATE_PATH,
+        )
+        email_payload = email_agent.build_email(email_candidates)
 
-    return {
-        "anthropic": anthropic_articles,
-        "openai": openai_articles,
-        "youtube": youtube_articles,
-        "digests": top_ranked,
-        "created_digests": created_digests,
-        "email_sent": email_sent,
-        "email_subject": email_subject,
-        "email_status": email_status,
-    }
+        email_service = EmailService(
+            smtp_host=SMTP_HOST,
+            smtp_port=SMTP_PORT,
+            smtp_username=SMTP_USERNAME,
+            smtp_password=SMTP_PASSWORD,
+            email_from=EMAIL_FROM,
+            email_to=EMAIL_TO,
+            use_ssl=SMTP_USE_SSL,
+        )
+
+        try:
+            email_service.send(
+                subject=email_payload["subject"],
+                html_body=email_payload["html"],
+                text_body=email_payload["text"],
+            )
+            return True, str(email_payload["subject"]), "sent"
+        except Exception as exc:
+            return False, "", f"failed: {exc}"
+
+    def run(self, hours: int = DEFAULT_LOOKBACK_HOURS) -> PipelineResult:
+        init_database()
+
+        anthropic_articles = get_latest_anthropic_articles(hours=hours)
+        openai_articles = get_latest_openai_articles(hours=hours)
+        youtube_videos = get_latest_youtube_videos(YOUTUBE_CHANNEL_MAP, hours=hours)
+        youtube_articles = [item.model_dump(mode="json") for item in youtube_videos]
+
+        repository = Repository()
+        top_ranked: List[Dict[str, Any]] = []
+        created_digests = 0
+        email_sent = False
+        email_subject = ""
+        email_status = "not_attempted"
+
+        try:
+            repository.bulk_create_anthropic_articles(anthropic_articles)
+            repository.bulk_create_openai_articles(openai_articles)
+            repository.bulk_create_youtube_videos(self._to_youtube_payload(youtube_videos))
+
+            unprocessed_articles = repository.get_unprocessed_articles(hours=hours)
+            unprocessed_youtube = repository.get_unprocessed_youtube_videos(hours=hours)
+            all_unprocessed = unprocessed_articles + unprocessed_youtube
+            top_ranked = self.ranking_agent.rank_top(all_unprocessed, hours=hours)
+            created_digests = repository.bulk_create_digests(top_ranked)
+            email_sent, email_subject, email_status = self._send_email(repository, top_ranked)
+        finally:
+            repository.close()
+
+        digest_models = [RankedDigestItem(**item) for item in top_ranked]
+        return PipelineResult(
+            anthropic=anthropic_articles,
+            openai=openai_articles,
+            youtube=youtube_articles,
+            digests=digest_models,
+            created_digests=created_digests,
+            email_sent=email_sent,
+            email_subject=email_subject,
+            email_status=email_status,
+            status="ok",
+        )
+
+
+def run(hours: int = DEFAULT_LOOKBACK_HOURS) -> Dict[str, Any]:
+    pipeline = PipelineRunner()
+    result = pipeline.run(hours=hours)
+    payload = result.model_dump(mode="json")
+    payload["digests"] = [item.model_dump(mode="json") for item in result.digests]
+    return payload
 
 
 def _parse_args() -> argparse.Namespace:

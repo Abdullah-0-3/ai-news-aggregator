@@ -64,12 +64,15 @@ class RankingAgent:
         published_at = item.get("published_at")
         if published_at:
             try:
-                dt = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+                if isinstance(published_at, datetime):
+                    dt = published_at
+                else:
+                    dt = datetime.fromisoformat(str(published_at).replace("Z", "+00:00"))
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=UTC)
                 age_hours = max(0.0, (datetime.now(UTC) - dt).total_seconds() / 3600)
                 recency_component = max(0.0, 2.0 * (1.0 - (age_hours / max(hours, 1))))
-            except ValueError:
+            except Exception:
                 recency_component = 0.5
         else:
             recency_component = 0.5

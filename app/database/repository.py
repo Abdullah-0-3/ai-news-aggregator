@@ -7,12 +7,14 @@ from app.database.connection import get_session
 from app.database.models import AnthropicArticle, Digest, OpenAIArticle, YouTubeVideo
 
 
-def _parse_iso_datetime(value: str | None) -> datetime | None:
+def _parse_iso_datetime(value: str | datetime | None) -> datetime | None:
     if not value:
         return None
+    if isinstance(value, datetime):
+        return value
     try:
         # Handles "...Z" and "+00:00" variants.
-        cleaned = value.replace("Z", "+00:00")
+        cleaned = str(value).replace("Z", "+00:00")
         return datetime.fromisoformat(cleaned)
     except ValueError:
         return None
