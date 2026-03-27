@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+import time
 from typing import Dict, List
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
@@ -13,7 +14,7 @@ FEED_URLS = [
 ]
 
 
-def fetch_feed_xml(url: str) -> bytes:
+def fetch_feed_xml(url: str, retries: int = 3, timeout: int = 20) -> bytes:
     request = Request(
         url,
         headers={
@@ -21,8 +22,20 @@ def fetch_feed_xml(url: str) -> bytes:
             "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
         },
     )
-    with urlopen(request, timeout=20) as response:
-        return response.read()
+
+    last_error: Exception | None = None
+    for attempt in range(retries):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except Exception as exc:
+            last_error = exc
+            if attempt < retries - 1:
+                time.sleep(1)
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Failed to fetch RSS feed")
 
 
 def parse_feed(xml_bytes: bytes) -> List[Dict[str, str]]:
@@ -71,8 +84,12 @@ def get_latest_anthropic_news(hours: int = 24) -> List[Dict[str, str]]:
     combined: List[Dict[str, str]] = []
 
     for feed_url in FEED_URLS:
-        xml_bytes = fetch_feed_xml(feed_url)
-        combined.extend(parse_feed(xml_bytes))
+        try:
+            xml_bytes = fetch_feed_xml(feed_url)
+            combined.extend(parse_feed(xml_bytes))
+        except Exception:
+            # Skip a broken/unreachable feed and continue with others.
+            continue
 
     # Deduplicate by URL across feeds.
     seen_links = set()

@@ -1,0 +1,5 @@
+AI News Digest - {date}
+
+Top ranked updates curated for you:
+
+{items_text}
